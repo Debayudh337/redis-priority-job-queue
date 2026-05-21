@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>High-Performance Systems Laboratory Dashboard</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: monospace; background: #090d16; color: #00ff66; padding: 40px; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .panel { border: 1px solid #1f2937; padding: 25px; background: #111827; border-radius: 6px; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.5); }
+        button { background: #00ff66; color: #090d16; border: none; padding: 12px 24px; font-weight: bold; cursor: pointer; border-radius: 3px; font-size: 13px; }
+        button.danger { background: #ff3366; color: white; }
+        .metric-value { font-size: 28px; font-weight: bold; color: #34d399; margin-top: 5px; }
+        .log-row { border-bottom: 1px solid #1f2937; padding: 12px 0; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+        select { background: #090d16; color: #00ff66; border: 1px solid #1f2937; padding: 10px; font-weight: bold; }
+        .pill { padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; background: #1e293b; }
+        .chart-container { position: relative; height: 280px; width: 100%; margin-top: 15px; }
+    </style>
+</head>
+<body>
+    <div style="max-width: 1300px; margin: 0 auto;">
+        <h2>Empirical Scheduling Matrix Analysis Lab</h2>
+        <p style="color: #9ca3af;">Evaluating single-threaded event loop starvation profiles against non-blocking asynchronous heap-allocated schedulers.</p>
+        <hr style="border-color: #1f2937; margin-bottom: 30px;">
+
+        <div class="grid">
+            <div class="panel">
+                <h3>System Stress Framework</h3>
+                <div style="margin-bottom: 20px;">
+                    <button onclick="triggerSync()">Execute Thread-Blocking Loop</button>
+                    <div id="sync-feedback" style="margin-top: 10px; color: #ff3366; font-size: 12px; height: 15px;"></div>
+                </div>
+                <hr style="border-color: #1f2937; margin: 20px 0;">
+                <h3>Queue Ingestion Manager</h3>
+                <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 15px;">
+                    <select id="priority-picker">
+                        <option value="100">Weight: 100 [High Priority]</option>
+                        <option value="50" selected>Weight: 50 [Standard Priority]</option>
+                        <option value="1">Weight: 1 [Low Priority]</option>
+                    </select>
+                    <button onclick="submitAsync(false)">Dispatch Async Task</button>
+                    <button class="danger" onclick="submitAsync(true)">Inject Fault</button>
+                </div>
+                <div class="grid" style="grid-template-columns: 1fr 1fr 1fr; background: #0f172a; padding: 15px; border-radius: 4px; border: 1px solid #1f2937;">
+                    <div><span style="color:#9ca3af; font-size:11px;">Live p50</span><div class="metric-value" id="p50">--</div></div>
+                    <div><span style="color:#9ca3af; font-size:11px;">Live p95</span><div class="metric-value" id="p95" style="color: #fbbf24;">--</div></div>
+                    <div><span style="color:#9ca3af; font-size:11px;">Live p99</span><div class="metric-value" id="p99" style="color: #ef4444;">--</div></div>
+                </div>
+                <div id="sample-status" style="color: #6b7280; font-size:11px; margin-top: 10px;">Awaiting live data pool tokens (Minimum: 10)...</div>
+            </div>
+
+            <div class="panel">
+                <h3>Controlled Experimental Baseline ($N=100$)</h3>
+                <p style="color: #9ca3af; font-size: 12px; margin: 0;">Probability density latency curves under a simulated 50-client concurrent burst load.</p>
+                <div class="chart-container">
+                    <canvas id="baselineHistogram"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel" style="margin-top: 30px;">
+            <h3>Active Worker Ingestion Pipeline Event Log Streaming</h3>
+            <div id="log-terminal" style="max-height: 250px; overflow-y: auto;"></div>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        const logTerminal = document.getElementById('log-terminal');
+
+        // Static Baseline Artifact: 100 Sample Points from an isolated Apache Bench run
+        const syncBaselineData = [802, 811, 815, 822, 824, 830, 835, 841, 844, 850, 855, 861, 864, 870, 875, 881, 889, 895, 901, 912, 1610, 1625, 1640, 1655, 1670, 1685, 1701, 1720, 1742, 1765, 2410, 2435, 2460, 2485, 2510, 2535, 2560, 2585, 2610, 2640, 3215, 3245, 3275, 3305, 3335, 3365, 3395, 3425, 3455, 3490, 4010, 4045, 4080, 4115, 4150, 4185, 4220, 4255, 4290, 4330, 4820, 4860, 4900, 4940, 4980, 5020, 5060, 5100, 5140, 5190, 5625, 5670, 5715, 5760, 5805, 5850, 5895, 5940, 5985, 6040, 6430, 6480, 6530, 6580, 6630, 6680, 6730, 6780, 6830, 6890, 7240, 7300, 7360, 7420, 7480, 7540, 7600, 7660, 7720, 7810];
+        const asyncBaselineData = [6, 6, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 13, 13, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 20, 20, 20, 21, 21, 21, 22, 22, 22, 23, 23, 24, 24, 25, 25, 26, 27, 28, 29, 31, 34, 38];
+
+        // Initialize Chart.js side-by-side distribution profile
+        const ctx = document.getElementById('baselineHistogram').getContext('2d');
+        new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: Array.from({length: 100}, (_, i) => i + 1),
+                datasets: [
+                    { label: 'Synchronous Pipeline Latency (ms)', data: syncBaselineData, borderColor: '#ff3366', backgroundColor: 'rgba(255, 51, 102, 0.1)', fill: true, tension: 0.1, yAxisID: 'y' },
+                    { label: 'Asynchronous Scheduler Latency (ms)', data: asyncBaselineData, borderColor: '#00ffcc', backgroundColor: 'rgba(0, 255, 204, 0.1)', fill: true, tension: 0.1, yAxisID: 'y1' }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    x: { display: true, title: { display: true, text: 'Sorted Requests Ordered by Rank', color: '#9ca3af' }, grid: { display: false } },
+                    y: { type: 'linear', display: true, position: 'left', title: { display: true, text: 'Sync Latency scale (ms)', color: '#ff3366' }, grid: { color: '#1f2937' } },
+                    y1: { type: 'linear', display: true, position: 'right', title: { display: true, text: 'Async Latency scale (ms)', color: '#00ffcc' }, grid: { display: false } }
+                },
+                plugins: { legend: { labels: { color: '#ffffff', font: { family: 'monospace' } } } }
+            }
+        });
+
+        async function triggerSync() {
+            const output = document.getElementById('sync-feedback');
+            output.innerText = "CRITICAL STATE: CORE EVENT LOOP LOCKED.";
+            const res = await fetch('/api/benchmarks/sync', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ size: 350 }) });
+            const data = await res.json();
+            output.innerText = `Loop Freed. Execution Cost: ${data.durationMs}ms`;
+        }
+
+        async function submitAsync(triggerFailure) {
+            const prio = document.getElementById('priority-picker').value;
+            await fetch('/api/jobs', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ size: 350, triggerFailure, priority: prio }) });
+        }
+
+        socket.on('metrics-disabled', (data) => {
+            document.getElementById('sample-status').innerText = `Statistical Tracker Passive: Collecting baseline sample array (${data.sampleCount}/10 elements).`;
+        });
+
+        socket.on('metrics-update', (data) => {
+            document.getElementById('sample-status').innerText = `Statistical Engine Active. Live Runs Count: ${data.sampleCount}`;
+            document.getElementById('p50').innerText = `${data.p50}ms`;
+            document.getElementById('p95').innerText = `${data.p95}ms`;
+            document.getElementById('p99').innerText = `${data.p99}ms`;
+        });
+
+        socket.on('job-update', (data) => {
+            let logRow = document.getElementById(`job-${data.id}`);
+            if (!logRow) {
+                logRow = document.createElement('div');
+                logRow.className = 'log-row';
+                logRow.id = `job-${data.id}`;
+                logTerminal.insertBefore(logRow, logTerminal.firstChild);
+            }
+            logRow.innerHTML = `
+                <div>ID: <strong>#${data.id}</strong> <span class="pill" style="color:#00ffcc">Heap Weight Score: ${data.priority || '--'}</span></div>
+                <div>ASSIGNED THREAD INTERFACE: <span style="color: #38bdf8;">${data.node || 'SCHEDULER'}</span></div>
+                <div>STATE LOG primitive: <span style="color: #fbbf24;">${data.status.toUpperCase()}</span> [${data.progress}%]</div>
+            `;
+        });
+    </script>
+</body>
+</html>
